@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>для тебя</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden}
+canvas{position:fixed;inset:0;width:100%;height:100%}
+#glow{filter:blur(7px);mix-blend-mode:screen;opacity:.55}
+h1{position:fixed;top:11%;width:100%;margin:0;text-align:center;color:#ddd;font:300 22px system-ui,sans-serif}
+h1::after{content:"|";color:#ff4f9a;animation:b 1s steps(1) infinite}
+@keyframes b{50%{opacity:0}}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas><canvas id="glow"></canvas><h1 id="t"></h1>
+<script>
+// Настройки: поменяйте надписи на свои
+const TITLE = "для тебя:", WORD = "для*тебя:";
+
+const tg = window.Telegram?.WebApp;
+tg?.ready(); tg?.expand();
+try { tg?.setHeaderColor("#000000"); tg?.setBackgroundColor("#000000"); } catch (e) {}
+
+const c = document.getElementById("c"), g = c.getContext("2d");
+const gc = document.getElementById("glow"), gg = gc.getContext("2d");
+const CW = 4.3, CH = 6.5;
+let W, H, cols, rows;
+function resize() {
+  const d = Math.min(devicePixelRatio, 2);
+  W = innerWidth; H = innerHeight;
+  for (const el of [c, gc]) { el.width = W * d; el.height = H * d; }
+  g.setTransform(d, 0, 0, d, 0, 0);
+  g.font = "bold 7px monospace"; g.textBaseline = "top";
+  cols = Math.ceil(W / CW); rows = Math.ceil(H / CH);
+}
+resize(); addEventListener("resize", resize);
+
+const COLORS = ["#4a0423","#75063a","#a30b52","#d01569","#f03384","#ff6fae","#ffc2dc","#fff"];
+const LAYERS = [[3,.45],[3,.64],[4,.82],[5,1]];
+const mix = (a, b, k) => a + (b - a) * k;
+const ease = x => { x = Math.max(0, Math.min(1, x)); return x * x * (3 - 2 * x); };
+
+function petal(l, i, u, v, bloom) {
+  const [k, len] = LAYERS[l];
+  const phi = 2 * Math.PI * i / k + l * .7;
+  const tilt = mix(.08 + l * .05, .25 + l * .34, bloom);
+  const a = tilt + mix(-.5, .35, bloom) * u * u;
+  const w = len * mix(.4, .5, bloom) * Math.sqrt(Math.sin(Math.PI * (u * .84 + .02)));
+  const r = len * u * Math.sin(a) + .05 - v * v * w * .25;
+  return [
+    Math.cos(phi) * r - Math.sin(phi) * v * w,
+    len * u * Math.cos(a) + v * v * w * .2,
+    Math.sin(phi) * r + Math.cos(phi) * v * w
+  ];
+}
+
+function flower(t) {
+  const bloom = ease((t - .5) / 4.5), yaw = t * .45, pitch = .95;
+  const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+  const turn = ([x, y, z]) => {
+    const X = x * cy - z * sy, Z = x * sy + z * cy;
+    return [X, y * cp - Z * sp, y * sp + Z * cp];
+  };
+  const size = Math.min(W * .42, H * .27);
+  const z = new Float32Array(cols * rows).fill(-1e9), col = new Int8Array(cols * rows).fill(-1);
+  LAYERS.forEach(([k], l) => {
+    for (let i = 0; i < k; i++)
+      for (let a = 0; a <= 30; a++)
+        for (let b = 0; b <= 30; b++) {
+          const u = a / 30, v = b / 15 - 1;
+          const p = turn(petal(l, i, u, v, bloom));
+          const s = size * (1 + p[2] * .12);
+          const x = Math.floor((W / 2 + p[0] * s) / CW);
+          const y = Math.floor((H * .52 - (p[1] - .25) * s) / CH);
+          const n = y * cols + x;
+          if (x < 0 || y < 0 || x >= cols || y >= rows || p[2] <= z[n]) continue;
+          const du = turn(petal(l, i, u + .01, v, bloom)), dv = turn(petal(l, i, u, v + .03, bloom));
+          const A = du.map((q, j) => q - p[j]), B = dv.map((q, j) => q - p[j]);
+          const N = [A[1]*B[2]-A[2]*B[1], A[2]*B[0]-A[0]*B[2], A[0]*B[1]-A[1]*B[0]];
+          const m = Math.hypot(...N) || 1;
+          const diff = Math.abs(-.45 * N[0] + .7 * N[1] + .55 * N[2]) / m;
+          const rim = Math.max(u, Math.abs(v)), edge = rim > .92 ? .38 : rim > .72 ? -.04 : 0;
+          const light = .08 + .2 * diff ** 3 + edge + .25 * u * u * (1 - v * v) + .18 * p[2] + (l % 2) * .06;
+          z[n] = p[2];
+          col[n] = Math.max(0, Math.min(7, Math.floor(light * 7)));
+        }
+  });
+  // контуры по перепаду глубины, чтобы лепестки читались
+  const out = col.slice();
+  for (let n = cols; n < col.length - cols; n++) {
+    if (col[n] < 0) continue;
+    const near = [n - 1, n + 1, n - cols, n + cols];
+    if (near.some(m => z[m] - z[n] > .07)) out[n] = 0;
+    else if (near.some(m => col[m] >= 0 && z[n] - z[m] > .07)) out[n] = Math.min(7, col[n] + 3);
+  }
+  return out;
+}
+
+let start = performance.now(), dust = null;
+const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+addEventListener("pointerdown", () => { start = performance.now(); dust = null; });
+
+function frame(now) {
+  const t = still ? 7 : ((now - start) / 1000) % 15;
+  document.getElementById("t").textContent = TITLE.slice(0, still ? 99 : Math.floor(t * 7));
+  g.clearRect(0, 0, W, H);
+  if (t < 11) {
+    dust = null;
+    const col = flower(t);
+    for (let n = 0; n < col.length; n++) {
+      if (col[n] < 0) continue;
+      const x = n % cols, y = n / cols | 0;
+      g.fillStyle = COLORS[col[n]];
+      g.fillText(WORD[(x + y * 3) % WORD.length], x * CW, y * CH);
+    }
+  } else {
+    if (!dust) dust = [...flower(11)].flatMap((k, n) => k < 0 ? [] : [{
+      x: (n % cols) * CW, y: (n / cols | 0) * CH, k,
+      vx: (Math.random() - .5) * 60, vy: -Math.random() * 50 }]);
+    const s = t - 11;
+    g.globalAlpha = Math.max(0, 1 - s / 3.5);
+    for (const p of dust) {
+      g.fillStyle = COLORS[p.k];
+      g.fillRect(p.x + p.vx * s, p.y + p.vy * s + 8 * s * s, 2, 2);
+    }
+    g.globalAlpha = 1;
+  }
+  gg.clearRect(0, 0, gc.width, gc.height);
+  gg.drawImage(c, 0, 0);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
